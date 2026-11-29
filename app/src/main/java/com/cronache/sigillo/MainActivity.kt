@@ -9,9 +9,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +29,10 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,6 +42,36 @@ class MainActivity : ComponentActivity() {
 }
 
 data class InstalledApp(val packageName: String, val label: String, val icon: ImageBitmap)
+
+val dayNames = listOf("Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica")
+val presetMinutes = listOf(0, 15, 30, 60, 120, 240, 360, 720)
+val taglines = listOf(
+    "Tenuto insieme da Roby. Rotto solo da te.",
+    "Roby conosce i segreti. Anche il tuo tempo schermo.",
+    "Dyk Vibes cambia strada. I tuoi limiti no.",
+    "Peter ha controllato il codice: il Sigillo è pulito.",
+    "Occasione Oro: il tempo che non sprechi."
+)
+
+fun minutesLabel(minutes: Int): String = when {
+    minutes == 0 -> "Chiusa"
+    minutes < 60 -> "$minutes min"
+    minutes % 60 == 0 -> "${minutes / 60} h"
+    else -> "${minutes / 60} h ${minutes % 60} min"
+}
+
+fun nextPreset(current: Int): Int = presetMinutes[(presetMinutes.indexOf(current) + 1) % presetMinutes.size]
+
+fun summarize(limits: IntArray): String =
+    if (limits.all { it == limits[0] }) {
+        when {
+            limits[0] < 0 -> "Libera tutti i giorni"
+            limits[0] == 0 -> "Chiusa sempre"
+            else -> "${minutesLabel(limits[0])} al giorno"
+        }
+    } else {
+        "Orari diversi per giorno"
+    }
 
 fun loadApps(context: Context): List<InstalledApp> {
     val pm = context.packageManager
@@ -80,13 +117,21 @@ fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 fun SigilloScreen() {
     val context = LocalContext.current
     val store = remember { Store(context) }
-    var bannedPackages by remember { mutableStateOf(store.bannedPackages) }
-    var limitMinutes by remember { mutableStateOf(store.dailyLimitMinutes) }
+    var rules by remember { mutableStateOf(store.rules) }
     var sealSettings by remember { mutableStateOf(store.sealSettings) }
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var serviceEnabled by remember { mutableStateOf(false) }
-    var pendingLockHours by remember { mutableStateOf<Int?>(null) }
+    var pendingLockDays by remember { mutableStateOf<Int?>(null) }
+    var editingPackage by remember { mutableStateOf<String?>(null) }
     var apps by remember { mutableStateOf(emptyList<InstalledApp>()) }
+    val tagline = remember { taglines.random() }
+
+    fun updateLimit(packageName: String, dayIndex: Int, minutes: Int) {
+        val current = rules[packageName] ?: return
+        val updated = current.copyOf().also { it[dayIndex] = minutes }
+        rules = rules + (packageName to updated)
+        store.rules = rules
+    }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.Default) { loadApps(context) }
@@ -100,6 +145,8 @@ fun SigilloScreen() {
     }
 
     val locked = nowMillis < store.lockUntilMillis
+    val hour = LocalTime.now().hour
+    val isNight = hour >= 22 || hour < 6
 
     LazyColumn(
         modifier = Modifier
@@ -112,48 +159,37 @@ fun SigilloScreen() {
         item {
             Column(modifier = Modifier.padding(top = 16.dp)) {
                 Text("IL SIGILLO DI ROBY", color = chewYellow, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                Text("Tenuto insieme da Roby. Rotto solo da te.", color = parchment.copy(alpha = 0.6f), fontSize = 13.sp)
+                Text(tagline, color = parchment.copy(alpha = 0.6f), fontSize = 13.sp)
             }
         }
         item {
             SectionCard {
                 if (serviceEnabled) {
-                    Text("Il Sigillo è intatto. I Chew sono tenuti fuori.", color = chewYellow, fontWeight = FontWeight.Bold)
+                    Text("Il Sigillo è intatto. I Chew restano a Rec Rum.", color = chewYellow, fontWeight = FontWeight.Bold)
                 } else {
-                    Text("Il Sigillo è spezzato", color = bloodRed, fontWeight = FontWeight.Bold)
+                    Text("Il Sigillo è spezzato. Skibidi Sam ci sta lavorando.", color = bloodRed, fontWeight = FontWeight.Bold)
                     Text("Attiva \"Il Sigillo di Roby\" nell'accessibilità, senza non funziona niente. Se Android lo tiene grigio: Info app → ⋮ → Consenti impostazioni con restrizioni.", fontSize = 13.sp)
                     Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Ripara il Sigillo") }
                 }
-            }
-        }
-        item {
-            SectionCard {
-                Text("Tempo concesso al giorno: " + if (limitMinutes == 0) "mai" else "$limitMinutes min", fontWeight = FontWeight.Bold)
-                Slider(
-                    value = limitMinutes.toFloat(),
-                    onValueChange = {
-                        limitMinutes = it.toInt()
-                        store.dailyLimitMinutes = limitMinutes
-                    },
-                    valueRange = 0f..180f,
-                    steps = 11,
-                    enabled = !locked
+                Text(
+                    if (isNight) "È notte: i Chew sono aggressivi. Stai al sicuro." else "È giorno: i Chew sono pacifici. Per ora.",
+                    fontSize = 12.sp,
+                    color = parchment.copy(alpha = 0.6f)
                 )
-                Text("0 = i Chew non ti fanno entrare mai. Vale per tutte le app sigillate.", fontSize = 12.sp, color = parchment.copy(alpha = 0.6f))
             }
         }
         item {
             SectionCard {
-                Text("Giuramento di Roby", fontWeight = FontWeight.Bold)
+                Text("Il Giuramento di Roby", fontWeight = FontWeight.Bold)
                 if (locked) {
                     Text("Giuramento attivo. Ancora ${formatRemaining(store.lockUntilMillis - nowMillis)}", color = bloodRed, fontWeight = FontWeight.Bold)
-                    Text("Niente modifiche finché non scade. Pensaci la prossima volta.", fontSize = 12.sp)
+                    Text("Niente modifiche finché non scade a mezzanotte. Pensaci la prossima volta.", fontSize = 12.sp)
                 } else {
-                    Text("Per tutta la durata le app sigillate restano chiuse del tutto e non puoi toglierle dalla lista.", fontSize = 12.sp)
+                    Text("Come Timer Battle, ma al contrario: il tempo lo fermi tu. Le zone sigillate restano chiuse del tutto fino a mezzanotte e non puoi cambiare niente.", fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 4, 12, 24).forEach { hours ->
-                            OutlinedButton(onClick = { pendingLockHours = hours }, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
-                                Text("${hours}h")
+                        listOf(1 to "Oggi", 2 to "2 gg", 3 to "3 gg", 7 to "7 gg").forEach { (days, label) ->
+                            OutlinedButton(onClick = { pendingLockDays = days }, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
+                                Text(label)
                             }
                         }
                     }
@@ -167,18 +203,41 @@ fun SigilloScreen() {
                 }
             }
         }
-        item { Text("Le app da sigillare", color = chewYellow, fontWeight = FontWeight.Bold) }
+        item {
+            Column {
+                Text("Le zone da sigillare", color = chewYellow, fontWeight = FontWeight.Bold)
+                Text("Accendi lo switch per sigillare, tocca la zona per decidere giorni e tempi come direbbe Leonel. Il conteggio riparte a mezzanotte.", fontSize = 12.sp, color = parchment.copy(alpha = 0.6f))
+            }
+        }
         items(apps, key = { it.packageName }) { app ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            val limits = rules[app.packageName]
+            val usedMinutes = store.usedMillis(app.packageName) / 60_000L
+            val todayLimit = limits?.get(store.todayIndex())
+            val subtitle = when {
+                limits == null -> ""
+                todayLimit == null || todayLimit < 0 -> "${summarize(limits)} · oggi libera"
+                todayLimit == 0 -> "${summarize(limits)} · oggi chiusa"
+                else -> "${summarize(limits)} · oggi $usedMinutes / $todayLimit min"
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = limits != null && !locked) { editingPackage = app.packageName }
+                    .padding(vertical = 4.dp)
+            ) {
                 Image(bitmap = app.icon, contentDescription = null, modifier = Modifier.size(40.dp))
                 Spacer(Modifier.width(12.dp))
-                Text(app.label, color = parchment, modifier = Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(app.label, color = parchment)
+                    if (subtitle.isNotEmpty()) Text(subtitle, fontSize = 11.sp, color = chewYellow.copy(alpha = 0.8f))
+                }
                 Switch(
-                    checked = app.packageName in bannedPackages,
+                    checked = limits != null,
                     enabled = !locked,
                     onCheckedChange = { isChecked ->
-                        bannedPackages = if (isChecked) bannedPackages + app.packageName else bannedPackages - app.packageName
-                        store.bannedPackages = bannedPackages
+                        rules = if (isChecked) rules + (app.packageName to IntArray(7) { 0 }) else rules - app.packageName
+                        store.rules = rules
                     }
                 )
             }
@@ -186,18 +245,59 @@ fun SigilloScreen() {
         item { Spacer(Modifier.height(24.dp)) }
     }
 
-    pendingLockHours?.let { hours ->
+    editingPackage?.let { packageName ->
+        val limits = rules[packageName]
+        val appLabel = apps.firstOrNull { it.packageName == packageName }?.label ?: packageName
+        if (limits != null) {
+            AlertDialog(
+                onDismissRequest = { editingPackage = null },
+                title = { Text("Cronaca di $appLabel") },
+                text = {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Scegli in che giorni la zona è sigillata e quanto tempo concedi. Tocca il tempo per cambiarlo.", fontSize = 12.sp)
+                        dayNames.forEachIndexed { index, dayName ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(dayName, modifier = Modifier.weight(1f))
+                                Switch(
+                                    checked = limits[index] >= 0,
+                                    onCheckedChange = { isOn -> updateLimit(packageName, index, if (isOn) 60 else -1) }
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = { updateLimit(packageName, index, nextPreset(limits[index])) },
+                                    enabled = limits[index] >= 0,
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.width(84.dp)
+                                ) {
+                                    Text(if (limits[index] >= 0) minutesLabel(limits[index]) else "Libera", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            rules = rules + (packageName to IntArray(7) { limits[0] })
+                            store.rules = rules
+                        }) { Text("Copia il lunedì su tutti i giorni") }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { editingPackage = null }) { Text("Fatto") } }
+            )
+        }
+    }
+
+    pendingLockDays?.let { days ->
+        val lastDayText = LocalDate.now().plusDays((days - 1).toLong())
+            .format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALY))
         AlertDialog(
-            onDismissRequest = { pendingLockHours = null },
-            title = { Text("Giuramento di $hours ore") },
-            text = { Text("Per $hours ore non potrai togliere nessuna app dal Sigillo. Nemmeno Roby può aiutarti. Sicuro?") },
+            onDismissRequest = { pendingLockDays = null },
+            title = { Text("Giuramento di Roby") },
+            text = { Text("Fino a mezzanotte di $lastDayText tutte le zone sigillate restano chiuse del tutto e non puoi cambiare niente. Nemmeno Roby può aiutarti. Sicuro?") },
             confirmButton = {
                 TextButton(onClick = {
-                    store.lockUntilMillis = System.currentTimeMillis() + hours * 3_600_000L
-                    pendingLockHours = null
+                    store.lockUntilMillis = store.midnightAfterDays(days)
+                    pendingLockDays = null
                 }) { Text("Lo giuro") }
             },
-            dismissButton = { TextButton(onClick = { pendingLockHours = null }) { Text("Ci ripenso") } }
+            dismissButton = { TextButton(onClick = { pendingLockDays = null }) { Text("Ci ripenso") } }
         )
     }
 }

@@ -30,6 +30,7 @@ class SigilloService : AccessibilityService() {
 
     override fun onServiceConnected() {
         store = Store(this)
+        store.cleanOldUsage()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
     }
